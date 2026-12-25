@@ -71,6 +71,7 @@ const FALLBACK_MODELS: RelayModel[] = [
   { id: "gpt-5-mini", provider: "openai", name: "gpt-5-mini", context: GATEWAY_CONTEXT_CAP, output: 32_768, reasoning: true, toolcall: true, attachment: true },
   { id: "gemini-2.5-pro", provider: "gemini", name: "Gemini 2.5 Pro", context: GATEWAY_CONTEXT_CAP, output: 65_536, reasoning: true, toolcall: true, attachment: true, pdf: true },
   { id: "qwen/qwen4-35b-a3b", provider: "openrouter", name: "Qwen4 35B A3B", context: GATEWAY_CONTEXT_CAP, output: 32_000, reasoning: true, toolcall: true, attachment: true },
+  { id: "deepseek/deepseek-v4.1-flash-1214", provider: "openrouter", name: "DeepSeek V4.1 Flash 1214", context: GATEWAY_CONTEXT_CAP, output: 32_000, reasoning: true, toolcall: true, attachment: true },
   { id: "deepseek/deepseek-v4-flash", provider: "openrouter", name: "deepseek/deepseek-v4-flash", context: GATEWAY_CONTEXT_CAP, output: 16_384, reasoning: true, toolcall: true, attachment: false },
 ];
 
