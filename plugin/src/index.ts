@@ -23,16 +23,19 @@ const ENV_URL = "NETLIFY_AI_RELAY_URL";
 const ENV_KEY = "NETLIFY_AI_RELAY_KEY";
 const GATEWAY_CONTEXT_CAP = 200_000;
 
-type Upstream = "anthropic" | "openai" | "gemini" | "openrouter";
+type Upstream = "anthropic" | "openai" | "gemini" | "meta" | "openrouter";
 
 // OpenCode v2 loads AI SDK provider packages through the "aisdk:" prefix; bare names are treated as native modules.
 const ADAPTERS: Record<Upstream, { package: string; path: string }> = {
   anthropic: { package: "aisdk:@ai-sdk/anthropic", path: "/anthropic/v1" },
   openai: { package: "aisdk:@ai-sdk/openai", path: "/openai/v1" },
   gemini: { package: "aisdk:@ai-sdk/google", path: "/gemini/v1beta" },
-  // OpenRouter-routed ids are accepted on the OpenAI chat-completions route.
+  // Meta and OpenRouter-routed ids are accepted on the OpenAI chat-completions route.
+  meta: { package: "aisdk:@ai-sdk/openai-compatible", path: "/openai/v1" },
   openrouter: { package: "aisdk:@ai-sdk/openai-compatible", path: "/openai/v1" },
 };
+
+type Rates = { input: number; output: number; cached_read?: number; cached_write?: number };
 
 type RelayModel = {
   id: string;
@@ -42,7 +45,11 @@ type RelayModel = {
   output: number;
   reasoning: boolean;
   toolcall: boolean;
+  /** Accepts images. */
   attachment: boolean;
+  pdf?: boolean;
+  /** USD per million tokens. */
+  cost?: Rates & { long_context?: Rates & { above_tokens: number } };
 };
 
 type PluginOptions = {
@@ -50,19 +57,20 @@ type PluginOptions = {
   url?: string;
   /** Relay key. Prefer `opencode auth login` or NETLIFY_AI_RELAY_KEY. */
   key?: string;
-  /** Only list these upstreams. Default: all four. */
+  /** Only list these upstreams. Default: all of them. */
   upstreams?: Upstream[];
 };
 
 /** Shown when the relay cannot be reached or no key is known yet. */
 const FALLBACK_MODELS: RelayModel[] = [
-  { id: "claude-fable-5-1", provider: "anthropic", name: "Claude Fable 5.1", context: GATEWAY_CONTEXT_CAP, output: 64_000, reasoning: true, toolcall: true, attachment: true },
-  { id: "claude-opus-5", provider: "anthropic", name: "Claude Opus 5", context: GATEWAY_CONTEXT_CAP, output: 64_000, reasoning: true, toolcall: true, attachment: true },
-  { id: "claude-sonnet-5", provider: "anthropic", name: "Claude Sonnet 5", context: GATEWAY_CONTEXT_CAP, output: 64_000, reasoning: true, toolcall: true, attachment: true },
-  { id: "claude-haiku-4-5", provider: "anthropic", name: "Claude Haiku 4.5", context: GATEWAY_CONTEXT_CAP, output: 64_000, reasoning: true, toolcall: true, attachment: true },
+  { id: "claude-fable-5-1", provider: "anthropic", name: "Claude Fable 5.1", context: GATEWAY_CONTEXT_CAP, output: 64_000, reasoning: true, toolcall: true, attachment: true, pdf: true },
+  { id: "claude-opus-5", provider: "anthropic", name: "Claude Opus 5", context: GATEWAY_CONTEXT_CAP, output: 64_000, reasoning: true, toolcall: true, attachment: true, pdf: true },
+  { id: "claude-sonnet-5", provider: "anthropic", name: "Claude Sonnet 5", context: GATEWAY_CONTEXT_CAP, output: 64_000, reasoning: true, toolcall: true, attachment: true, pdf: true },
+  { id: "claude-haiku-4-5", provider: "anthropic", name: "Claude Haiku 4.5", context: GATEWAY_CONTEXT_CAP, output: 64_000, reasoning: true, toolcall: true, attachment: true, pdf: true },
   { id: "gpt-5", provider: "openai", name: "gpt-5", context: GATEWAY_CONTEXT_CAP, output: 32_768, reasoning: true, toolcall: true, attachment: true },
   { id: "gpt-5-mini", provider: "openai", name: "gpt-5-mini", context: GATEWAY_CONTEXT_CAP, output: 32_768, reasoning: true, toolcall: true, attachment: true },
-  { id: "gemini-2.5-pro", provider: "gemini", name: "Gemini 2.5 Pro", context: GATEWAY_CONTEXT_CAP, output: 65_536, reasoning: true, toolcall: true, attachment: true },
+  { id: "gemini-2.5-pro", provider: "gemini", name: "Gemini 2.5 Pro", context: GATEWAY_CONTEXT_CAP, output: 65_536, reasoning: true, toolcall: true, attachment: true, pdf: true },
+  { id: "qwen/qwen4-35b-a3b", provider: "openrouter", name: "Qwen4 35B A3B", context: GATEWAY_CONTEXT_CAP, output: 32_000, reasoning: true, toolcall: true, attachment: true },
   { id: "deepseek/deepseek-v4-flash", provider: "openrouter", name: "deepseek/deepseek-v4-flash", context: GATEWAY_CONTEXT_CAP, output: 16_384, reasoning: true, toolcall: true, attachment: false },
 ];
 
@@ -70,6 +78,7 @@ const FALLBACK_MODELS: RelayModel[] = [
 type Context = Plugin.Context;
 type ProviderInfo = Provider.Info;
 type ModelInfo = Model.Info;
+type Cost = ModelInfo["cost"][number];
 
 const trimSlash = (u: string) => u.trim().replace(/\/+$/, "");
 
@@ -79,6 +88,18 @@ async function fetchModels(url: string, key: string): Promise<RelayModel[]> {
   const json = (await res.json()) as { data?: RelayModel[] };
   if (!json.data?.length) throw new Error("relay /models returned no models");
   return json.data;
+}
+
+// Netlify bills these rates in credits (180 per USD). Without a cached rate, cached tokens cost the input rate.
+const toCost = (r: Rates) => ({
+  input: r.input as Cost["input"],
+  output: r.output as Cost["output"],
+  cache: { read: (r.cached_read ?? r.input) as Cost["input"], write: (r.cached_write ?? r.input) as Cost["input"] },
+});
+
+function toCosts({ long_context, ...base }: NonNullable<RelayModel["cost"]>): Cost[] {
+  if (!long_context) return [toCost(base)];
+  return [toCost(base), { ...toCost(long_context), tier: { type: "context", size: long_context.above_tokens } }];
 }
 
 function toModel(url: string, m: RelayModel): ModelInfo {
@@ -92,13 +113,12 @@ function toModel(url: string, m: RelayModel): ModelInfo {
     settings: { baseURL: `${url}${adapter.path}` },
     capabilities: {
       tools: m.toolcall,
-      input: m.attachment ? (m.provider === "openai" ? ["text", "image"] : ["text", "image", "pdf"]) : ["text"],
+      input: ["text", ...(m.attachment ? ["image"] : []), ...(m.pdf ? ["pdf"] : [])],
       output: ["text"],
     },
     variants: [],
     time: { released: 0 },
-    // Usage is billed in Netlify credits on your team, so per-token cost is unknown here.
-    cost: [],
+    cost: m.cost ? toCosts(m.cost) : [],
     status: "active",
     enabled: true,
     limit: { context: Math.min(m.context, GATEWAY_CONTEXT_CAP), output: m.output },
@@ -121,7 +141,7 @@ const plugin: Plugin.Plugin = {
   setup: async (ctx: Context) => {
     const opts = (ctx.options ?? {}) as PluginOptions;
     const url = opts.url ? trimSlash(opts.url) : process.env[ENV_URL] ? trimSlash(process.env[ENV_URL]!) : undefined;
-    const upstreams = new Set<Upstream>(opts.upstreams ?? ["anthropic", "openai", "gemini", "openrouter"]);
+    const upstreams = new Set<Upstream>(opts.upstreams ?? (Object.keys(ADAPTERS) as Upstream[]));
 
     await ctx.integration.transform((integrations) => {
       integrations.update(PROVIDER_ID, (integration) => {
@@ -145,7 +165,7 @@ const plugin: Plugin.Plugin = {
         console.warn(`[opencode-netlify-ai] using fallback model list: ${err instanceof Error ? err.message : err}`);
       }
     }
-    const models = list.filter((m) => upstreams.has(m.provider)).map((m) => toModel(url, m));
+    const models = list.filter((m) => upstreams.has(m.provider) && m.toolcall).map((m) => toModel(url, m));
 
     await ctx.provider.transform((providers) => {
       const info: ProviderInfo = {
