@@ -108,7 +108,7 @@ opencode run -m netlify-ai/claude-sonnet-5 "hello"
 ```
 
 The provider is called `netlify-ai`. Anthropic, OpenAI, Gemini and OpenRouter-routed models all
-appear under it (about 290 today), each wired to the right AI SDK package and relay path, so one
+appear under it (about 220 today), each wired to the right AI SDK package and relay path, so one
 key covers everything. OpenRouter ids keep their slash, for example `netlify-ai/qwen/qwen3-coder`.
 The list is fetched from the relay's `/models` when the plugin loads and falls back to a small
 built-in list if no key is known yet. After connecting a key, run `opencode reload` (or restart)
@@ -189,9 +189,9 @@ this site. Netlify only injects gateway credentials when you have not set your o
 ## Known behavior
 
 - **Streaming arrives in bursts.** The gateway flushes server-sent events in roughly 4 KB blocks rather than per token, so OpenCode shows output in chunks. The relay itself does not buffer.
-- **Cost shows as zero in OpenCode.** Spend is billed in Netlify credits; check your team's usage page.
+- **Costs are estimates.** OpenCode shows provider rates in USD from Netlify's model list. Netlify bills credits, so check your team's usage page.
 - **Beta headers are dropped.** The gateway does not forward request headers such as `anthropic-beta`, so header-gated experimental features silently do nothing.
-- **Anthropic and OpenRouter ids come from Netlify's published model table.** OpenAI and Gemini ids are fetched live from the gateway, which has no list endpoint for the other two, so `/models` reads the [model availability table](https://docs.netlify.com/build/ai-gateway/overview/#model-availability) and caches it for an hour, with a built-in Anthropic fallback.
+- **The model list comes from Netlify's API.** `/models` reads `https://api.netlify.com/api/v1/ai-gateway/providers/detailed` and caches it for an hour. Limits and tool support for OpenRouter models come from OpenRouter's public catalog. The plugin hides models without tool support.
 - **The ledger is approximate.** Rows are written after each response finishes; concurrent requests can race. Netlify's usage page is the billing truth.
 
 ## Repo layout
