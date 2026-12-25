@@ -12,8 +12,10 @@ const DROP_RESPONSE_HEADERS = new Set([
 ]);
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 
-const jsonError = (status: number, type: string, message: string) =>
-  Response.json({ error: { type, message } }, { status, headers: { "cache-control": "no-store" } });
+const GATEWAY_RETRY_SECONDS = 30;
+
+const jsonError = (status: number, type: string, message: string, headers: Record<string, string> = {}) =>
+  Response.json({ error: { type, message } }, { status, headers: { "cache-control": "no-store", ...headers } });
 
 export default async (req: Request, _context: Context) => {
   const url = new URL(req.url);
@@ -77,6 +79,20 @@ export default async (req: Request, _context: Context) => {
     body: rawBody,
   });
 
+  // Under bursts of agent traffic the gateway answers with a 403 and no body for up to a minute.
+  // Clients treat 403 as a permanent auth failure, so report it as temporary instead.
+  let upstreamBody: ReadableStream<Uint8Array> | string | null = upstream.body;
+  if (req.method === "POST" && upstream.status === 403) {
+    upstreamBody = await upstream.text();
+    if (!upstreamBody) {
+      const requestId = upstream.headers.get("x-nf-request-id") ?? "unknown";
+      console.warn(`gateway returned an empty 403 (request ${requestId})`);
+      return jsonError(503, "gateway_temporarily_blocked",
+        `AI Gateway returned an empty 403 (request ${requestId}). Retry shortly.`,
+        { "retry-after": String(GATEWAY_RETRY_SECONDS), "x-relay-key": auth.key.name });
+    }
+  }
+
   const responseHeaders = new Headers();
   upstream.headers.forEach((v, k) => {
     if (!DROP_RESPONSE_HEADERS.has(k.toLowerCase())) responseHeaders.set(k, v);
@@ -84,8 +100,8 @@ export default async (req: Request, _context: Context) => {
   if (!responseHeaders.has("cache-control")) responseHeaders.set("cache-control", "no-store");
   responseHeaders.set("x-relay-key", auth.key.name);
 
-  let body = upstream.body;
-  if (body && useLedger && req.method === "POST" && upstream.ok) {
+  let body = upstreamBody;
+  if (body && typeof body !== "string" && useLedger && req.method === "POST" && upstream.ok) {
     const isEventStream = (upstream.headers.get("content-type") ?? "").includes("text/event-stream");
     body = tapUsage(body, isEventStream, (usage) => record(auth.key.name, model, usage));
   }
